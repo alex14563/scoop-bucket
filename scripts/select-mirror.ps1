@@ -4,8 +4,8 @@
 
 <#
 .SYNOPSIS
-    Select the fastest GitHub mirror from git.hiwiki.org and rewrite GitHub
-    download URLs in the local bucket manifests.
+    Select the fastest GitHub mirror from git.hiwiki.org, rewrite GitHub
+    download URLs in the local bucket manifests, or update the bucket safely.
 
 .DESCRIPTION
     Manifests in this bucket keep their original https://github.com URLs.
@@ -13,12 +13,22 @@
     the fastest reachable one, and temporarily rewrites release/archive URLs in
     the local bucket copy.
 
+    With -Update it restores the original URLs first, runs `scoop update`, and
+    re-applies mirror selection when a mirror was active before the update.
+
 .PARAMETER BucketRoot
     Local bucket repository root. Defaults to the parent of this script folder.
 
 .PARAMETER Restore
     Revert the manifests from the previously selected mirror back to the
     original https://github.com URLs and remove the saved state.
+
+.PARAMETER Update
+    Restore original URLs, run `scoop update`, then re-apply the fastest mirror
+    if one had been selected before the update.
+
+.PARAMETER NoReapply
+    With -Update, do not re-run mirror selection after `scoop update`.
 
 .PARAMETER TopCandidates
     Number of mirror candidates (pre-sorted by the hiwiki listing) to probe.
@@ -33,6 +43,8 @@
 param(
     [string]$BucketRoot = (Split-Path -Path $PSScriptRoot -Parent),
     [switch]$Restore,
+    [switch]$Update,
+    [switch]$NoReapply,
     [int]$TopCandidates = 8,
     [int]$TimeoutSec = 5,
     [int]$MaxProbeBytes = 262144
@@ -177,7 +189,37 @@ function Restore-PreviousMirror {
     }
 }
 
-if ($Restore) {
+if ($Restore -and $Update) {
+    throw 'Use either -Restore or -Update, not both.'
+}
+
+if ($Update) {
+    $scoop = Get-Command scoop -ErrorAction SilentlyContinue
+    if (-not $scoop) {
+        throw 'scoop command not found. Run this script from a PowerShell session where scoop is available.'
+    }
+
+    $hadMirror = Test-Path -LiteralPath $StateFile
+    if ($hadMirror) {
+        Write-Host 'Restoring original GitHub URLs before updating ...'
+        Restore-PreviousMirror
+        Remove-Item -LiteralPath $StateFile -Force
+    }
+
+    Write-Host 'Running scoop update ...'
+    $global:LASTEXITCODE = 0
+    & scoop update
+    if ($LASTEXITCODE) {
+        throw "scoop update failed with exit code $LASTEXITCODE."
+    }
+
+    if ($hadMirror -and -not $NoReapply) {
+        Write-Host 'Re-applying fastest mirror ...'
+    } else {
+        Write-Host 'Done.'
+        exit 0
+    }
+} elseif ($Restore) {
     Restore-PreviousMirror
     if (Test-Path -LiteralPath $StateFile) {
         Remove-Item -LiteralPath $StateFile -Force
