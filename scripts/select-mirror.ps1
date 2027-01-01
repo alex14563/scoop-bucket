@@ -4,31 +4,35 @@
 
 <#
 .SYNOPSIS
-    Select the fastest GitHub mirror from git.hiwiki.org, rewrite GitHub
-    download URLs in the local bucket manifests, or update the bucket safely.
+    Update this bucket safely and manage the fastest GitHub mirror selection.
 
 .DESCRIPTION
-    Manifests in this bucket keep their original https://github.com URLs.
-    This script benchmarks mirror candidates from the machine it runs on, picks
-    the fastest reachable one, and temporarily rewrites release/archive URLs in
-    the local bucket copy.
+    Running the script with no switches performs the full update flow:
+      1. Restore original https://github.com URLs if a mirror is active.
+      2. Run `scoop update`.
+      3. If a mirror was active before the update, re-benchmark mirrors on this
+         machine, pick the fastest reachable one, and rewrite release/archive
+         URLs in the local bucket copy.
 
-    With -Update it restores the original URLs first, runs `scoop update`, and
-    re-applies mirror selection when a mirror was active before the update.
+    Use -Select to only benchmark and rewrite the manifests without running
+    `scoop update`. Use -Restore to revert to the original GitHub URLs.
 
 .PARAMETER BucketRoot
     Local bucket repository root. Defaults to the parent of this script folder.
+
+.PARAMETER Select
+    Only select the fastest mirror and rewrite local manifests; do not run
+    `scoop update`.
 
 .PARAMETER Restore
     Revert the manifests from the previously selected mirror back to the
     original https://github.com URLs and remove the saved state.
 
 .PARAMETER Update
-    Restore original URLs, run `scoop update`, then re-apply the fastest mirror
-    if one had been selected before the update.
+    Kept for backwards compatibility. Updating is now the default behavior.
 
 .PARAMETER NoReapply
-    With -Update, do not re-run mirror selection after `scoop update`.
+    Do not re-run mirror selection after `scoop update`.
 
 .PARAMETER TopCandidates
     Number of mirror candidates (pre-sorted by the hiwiki listing) to probe.
@@ -42,6 +46,7 @@
 [CmdletBinding()]
 param(
     [string]$BucketRoot = (Split-Path -Path $PSScriptRoot -Parent),
+    [switch]$Select,
     [switch]$Restore,
     [switch]$Update,
     [switch]$NoReapply,
@@ -189,11 +194,23 @@ function Restore-PreviousMirror {
     }
 }
 
-if ($Restore -and $Update) {
-    throw 'Use either -Restore or -Update, not both.'
+if ($Restore -and ($Update -or $Select)) {
+    throw 'Use -Restore alone; it cannot be combined with -Update or -Select.'
+}
+if ($Select -and $Update) {
+    throw 'Use either -Select or -Update, not both.'
 }
 
-if ($Update) {
+if ($Restore) {
+    Restore-PreviousMirror
+    if (Test-Path -LiteralPath $StateFile) {
+        Remove-Item -LiteralPath $StateFile -Force
+    }
+    Write-Host 'Restored original GitHub URLs.'
+    exit 0
+}
+
+if (-not $Select) {
     $scoop = Get-Command scoop -ErrorAction SilentlyContinue
     if (-not $scoop) {
         throw 'scoop command not found. Run this script from a PowerShell session where scoop is available.'
@@ -213,19 +230,13 @@ if ($Update) {
         throw "scoop update failed with exit code $LASTEXITCODE."
     }
 
-    if ($hadMirror -and -not $NoReapply) {
-        Write-Host 'Re-applying fastest mirror ...'
-    } else {
+    if (-not $hadMirror -or $NoReapply) {
         Write-Host 'Done.'
         exit 0
     }
-} elseif ($Restore) {
-    Restore-PreviousMirror
-    if (Test-Path -LiteralPath $StateFile) {
-        Remove-Item -LiteralPath $StateFile -Force
-    }
-    Write-Host 'Restored original GitHub URLs.'
-    exit 0
+    Write-Host 'Re-applying fastest mirror ...'
+} else {
+    Write-Host 'Selecting fastest mirror ...'
 }
 
 function Test-CurlBrotli([string]$CurlPath) {
@@ -365,4 +376,4 @@ New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $StateFile -Encoding UTF8
 
 Write-Host ("Selected {0} ({1} ms, {2} Mbps), updated {3} manifest(s)." -f $best.Mirror.key, $best.LatencyMs, $best.Mbps, $changed)
-Write-Host 'Run with -Restore before scoop update to get original URLs back.'
+Write-Host 'Run this script without switches to update the bucket (restore, scoop update, re-apply mirror).'
