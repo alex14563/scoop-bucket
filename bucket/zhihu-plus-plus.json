@@ -1,0 +1,50 @@
+{
+  "version": "0.32.1",
+  "description": "Zhihu++ | 知乎++: Ad-free, low cost, AI powered zhihu android 3rd-party client. 去广告、占用低、AI大模型的新时代知乎安卓端体验",
+  "homepage": "https://github.com/zly2006/zhihu-plus-plus",
+  "license": {
+    "identifier": "AGPL-3.0 license",
+    "url": "https://github.com/zly2006/zhihu-plus-plus#AGPL-3.0-1-ov-file"
+  },
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/zly2006/zhihu-plus-plus/releases/download/0.32.1/zhihu++-desktop-windows-x64.msi",
+      "hash": "a1b6a0b7266cba079a141b9e25f7f1fd747d1f3279b29b7e9cf023f1745ea5d8"
+    }
+  },
+  "extract_dir": "Zhihu++",
+  "installer": {
+    "script": [
+      "# handle runtime cache",
+      "Import-Module $(Join-Path $(Find-BucketDirectory -Root -Name alex14563) scripts/AppsUtils.psm1)",
+      "Mount-ExternalRuntimeData -Source \"$persist_dir\\appdata\" -Target \"$env:USERPROFILE\\.zhihu-plus\"",
+      "Remove-Module -Name AppsUtils"
+    ]
+  },
+  "uninstaller": {
+    "script": [
+      "Import-Module $(Join-Path $(Find-BucketDirectory -Root -Name alex14563) scripts/AppsUtils.psm1)",
+      "Dismount-ExternalRuntimeData -Target \"$env:USERPROFILE\\.zhihu-plus\"",
+      "Remove-Module -Name AppsUtils"
+    ]
+  },
+  "bin": "Zhihu++.exe",
+  "shortcuts": [
+    [
+      "Zhihu++.exe",
+      "Zhihu++"
+    ]
+  ],
+  "checkver": {
+    "github": "https://api.github.com/repos/zly2006/zhihu-plus-plus/releases/latest",
+    "jp": "$.tag_name",
+    "regex": "([\\d.]+)"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/zly2006/zhihu-plus-plus/releases/download/$version/zhihu++-desktop-windows-x64.msi"
+      }
+    }
+  }
+}
