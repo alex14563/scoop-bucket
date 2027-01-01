@@ -182,10 +182,36 @@ if ($Restore) {
     exit 0
 }
 
+function Test-CurlBrotli([string]$CurlPath) {
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $versionLine = (& $CurlPath -V 2>$null | Select-Object -First 1)
+    } catch {
+        $versionLine = ''
+    } finally {
+        $ErrorActionPreference = $oldPref
+    }
+    return ($versionLine -match 'brotli')
+}
+
 function Get-CurlPath {
     $candidates = @()
     $git = Get-Command git -ErrorAction SilentlyContinue
     if ($git) {
+        $oldPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $execPath = (& $git.Source --exec-path 2>$null | Select-Object -First 1)
+        } catch {
+            $execPath = $null
+        } finally {
+            $ErrorActionPreference = $oldPref
+        }
+        if ($execPath) {
+            $prefix = Split-Path -Path (Split-Path -Path $execPath -Parent) -Parent
+            $candidates += (Join-Path $prefix 'bin\curl.exe')
+        }
         $gitRoot = Split-Path -Path (Split-Path -Path $git.Source -Parent) -Parent
         $candidates += (Join-Path $gitRoot 'ucrt64\bin\curl.exe')
         $candidates += (Join-Path $gitRoot 'mingw64\bin\curl.exe')
@@ -193,18 +219,21 @@ function Get-CurlPath {
     }
     $candidates += 'C:\Program Files\Git\ucrt64\bin\curl.exe'
     $candidates += 'C:\Program Files\Git\mingw64\bin\curl.exe'
-    foreach ($candidate in $candidates) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
-    }
     $sysCurl = Get-Command curl.exe -ErrorAction SilentlyContinue
-    if ($sysCurl) { return $sysCurl.Source }
+    if ($sysCurl) { $candidates += $sysCurl.Source }
+
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if ((Test-Path -LiteralPath $candidate) -and (Test-CurlBrotli $candidate)) {
+            return $candidate
+        }
+    }
     return $null
 }
 
 function Get-MirrorList {
     $curlPath = Get-CurlPath
     if (-not $curlPath) {
-        throw 'curl.exe not found. Git for Windows (or curl with brotli support) is required to fetch the mirror list.'
+        throw 'No curl.exe with brotli support found. Git for Windows (which bundles a brotli-enabled curl.exe) is required to fetch the hiwiki mirror list.'
     }
     $tmp = [IO.Path]::GetTempFileName()
     $oldPref = $ErrorActionPreference
