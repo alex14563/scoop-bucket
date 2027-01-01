@@ -1,0 +1,293 @@
+<#
+.SYNOPSIS
+    Select the fastest GitHub mirror from git.hiwiki.org and rewrite GitHub
+    download URLs in the local bucket manifests.
+
+.DESCRIPTION
+    Manifests in this bucket keep their original https://github.com URLs.
+    This script benchmarks mirror candidates from the machine it runs on, picks
+    the fastest reachable one, and temporarily rewrites release/archive URLs in
+    the local bucket copy.
+
+.PARAMETER BucketRoot
+    Local bucket repository root. Defaults to the parent of this script folder.
+
+.PARAMETER Restore
+    Revert the manifests from the previously selected mirror back to the
+    original https://github.com URLs and remove the saved state.
+
+.PARAMETER TopCandidates
+    Number of mirror candidates (pre-sorted by the hiwiki listing) to probe.
+
+.PARAMETER TimeoutSec
+    Per-mirror probe timeout in seconds.
+
+.PARAMETER MaxProbeBytes
+    Bytes downloaded from each mirror while benchmarking.
+#>
+[CmdletBinding()]
+param(
+    [string]$BucketRoot = (Split-Path -Path $PSScriptRoot -Parent),
+    [switch]$Restore,
+    [int]$TopCandidates = 8,
+    [int]$TimeoutSec = 5,
+    [int]$MaxProbeBytes = 262144
+)
+
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$MirrorsUrl = 'https://git.hiwiki.org/data/mirror-speeds.json'
+$ManifestDir = Join-Path $BucketRoot 'bucket'
+$StateDir = Join-Path $env:LOCALAPPDATA 'scoop-bucket-mirror'
+$StateFile = Join-Path $StateDir 'state.json'
+
+if (-not (Test-Path -LiteralPath $ManifestDir)) {
+    throw "Manifest directory not found: $ManifestDir"
+}
+
+function Get-ManifestFiles {
+    Get-ChildItem -LiteralPath $ManifestDir -Filter '*.json' -File
+}
+
+function Read-TextFile([string]$Path) {
+    [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+}
+
+function Write-TextFile([string]$Path, [string]$Content) {
+    [IO.File]::WriteAllText($Path, $Content, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Normalize-Base([string]$Base) {
+    if (-not $Base) { return '' }
+    return $Base.TrimEnd('/') + '/'
+}
+
+function Get-ProxiedUrl([string]$OriginalUrl, $Mirror) {
+    if ($OriginalUrl -notmatch '^https://github\.com/') { return $OriginalUrl }
+    $base = Normalize-Base $Mirror.base
+    if (-not $base) { return $OriginalUrl }
+    $rest = $OriginalUrl.Substring('https://'.Length) # github.com/...
+    switch ($Mirror.pathPrefix) {
+        'https://github.com' { return "$base$OriginalUrl" }
+        'github.com' { return "$base$rest" }
+        default { return $OriginalUrl }
+    }
+}
+
+function Restore-ManifestUrls([string]$Content, $Mirror) {
+    $base = [regex]::Escape((Normalize-Base $Mirror.base))
+    if (-not $base -or $base -eq '/') { return $Content }
+    if ($Mirror.pathPrefix -eq 'https://github.com') {
+        return ($Content -replace ($base + 'https://github\.com/'), 'https://github.com/')
+    }
+    if ($Mirror.pathPrefix -eq 'github.com') {
+        return ($Content -replace ($base + 'github\.com/'), 'https://github.com/')
+    }
+    return $Content
+}
+
+function Rewrite-ManifestUrls([string]$Content, $Mirror) {
+    $pattern = 'https://github\.com/[^"\s]+'
+    $matches = [regex]::Matches($Content, $pattern)
+    if ($matches.Count -eq 0) { return $Content }
+    $builder = New-Object System.Text.StringBuilder
+    $last = 0
+    foreach ($match in $matches) {
+        [void]$builder.Append($Content.Substring($last, $match.Index - $last))
+        $url = $match.Value
+        if ($url -match '^https://github\.com/[^/]+/[^/]+/(releases/download|archive)/') {
+            $url = Get-ProxiedUrl -OriginalUrl $url -Mirror $Mirror
+        }
+        [void]$builder.Append($url)
+        $last = $match.Index + $match.Length
+    }
+    [void]$builder.Append($Content.Substring($last))
+    return $builder.ToString()
+}
+
+function Get-SampleUrl {
+    foreach ($file in Get-ManifestFiles) {
+        $content = Read-TextFile $file.FullName
+        $match = [regex]::Match($content, 'https://github\.com/[^"\s]+/(releases/download|archive)/[^"\s]+')
+        if ($match.Success) { return $match.Value }
+    }
+    return 'https://github.com/ScoopInstaller/Scoop/archive/refs/heads/master.zip'
+}
+
+function Test-WorkingMirror($Mirror, [string]$TestUrl) {
+    $target = Get-ProxiedUrl -OriginalUrl $TestUrl -Mirror $Mirror
+    if ($target -eq $TestUrl) { return $null }
+
+    $request = [Net.HttpWebRequest]::Create($target)
+    $request.Method = 'GET'
+    $request.Timeout = $TimeoutSec * 1000
+    $request.ReadWriteTimeout = $TimeoutSec * 1000
+    $request.AllowAutoRedirect = $true
+    $request.UserAgent = 'scoop-bucket-mirror-probe/1.0'
+    $request.AddRange(0, $MaxProbeBytes - 1)
+
+    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+    $response = $null
+    try {
+        $response = $request.GetResponse()
+        $latencyMs = $stopwatch.ElapsedMilliseconds
+        $stream = $response.GetResponseStream()
+        try {
+            $buffer = New-Object byte[] 16384
+            $total = 0
+            while ($total -lt $MaxProbeBytes) {
+                $read = $stream.Read($buffer, 0, [Math]::Min($buffer.Length, $MaxProbeBytes - $total))
+                if ($read -le 0) { break }
+                $total += $read
+            }
+        } finally {
+            $stream.Dispose()
+        }
+        $seconds = [Math]::Max($stopwatch.Elapsed.TotalSeconds, 0.02)
+        if ($total -le 0) { return $null }
+        return [pscustomobject]@{
+            Mirror    = $Mirror
+            Url       = $target
+            LatencyMs = $latencyMs
+            Bytes     = $total
+            Mbps      = [Math]::Round(($total * 8 / 1e6) / $seconds, 2)
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($response) { $response.Close() }
+    }
+}
+
+function Restore-PreviousMirror {
+    if (-not (Test-Path -LiteralPath $StateFile)) { return }
+    $state = Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $state.mirror) { return }
+    foreach ($file in Get-ManifestFiles) {
+        $content = Read-TextFile $file.FullName
+        $restored = Restore-ManifestUrls -Content $content -Mirror $state.mirror
+        if ($restored -ne $content) {
+            Write-TextFile -Path $file.FullName -Content $restored
+        }
+    }
+}
+
+if ($Restore) {
+    Restore-PreviousMirror
+    if (Test-Path -LiteralPath $StateFile) {
+        Remove-Item -LiteralPath $StateFile -Force
+    }
+    Write-Host 'Restored original GitHub URLs.'
+    exit 0
+}
+
+function Get-CurlPath {
+    $candidates = @()
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if ($git) {
+        $gitRoot = Split-Path -Path (Split-Path -Path $git.Source -Parent) -Parent
+        $candidates += (Join-Path $gitRoot 'ucrt64\bin\curl.exe')
+        $candidates += (Join-Path $gitRoot 'mingw64\bin\curl.exe')
+        $candidates += (Join-Path $gitRoot 'usr\bin\curl.exe')
+    }
+    $candidates += 'C:\Program Files\Git\ucrt64\bin\curl.exe'
+    $candidates += 'C:\Program Files\Git\mingw64\bin\curl.exe'
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    $sysCurl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($sysCurl) { return $sysCurl.Source }
+    return $null
+}
+
+function Get-MirrorList {
+    $curlPath = Get-CurlPath
+    if (-not $curlPath) {
+        throw 'curl.exe not found. Git for Windows (or curl with brotli support) is required to fetch the mirror list.'
+    }
+    $tmp = [IO.Path]::GetTempFileName()
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $curlPath -fsSL --compressed --max-time 20 -o $tmp $MirrorsUrl 2>$null
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldPref
+    }
+    try {
+        if ($exitCode -ne 0) {
+            throw "Failed to download mirror list from $MirrorsUrl (curl exit code $exitCode). The hiwiki list is brotli-encoded; install Git for Windows so its curl.exe can decode it."
+        }
+        return ((Get-Content -LiteralPath $tmp -Raw -Encoding UTF8) | ConvertFrom-Json)
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host "Fetching mirror list from $MirrorsUrl ..."
+$mirrorData = Get-MirrorList
+$candidates = @(
+    $mirrorData.mirrors |
+        Where-Object {
+            $_.status -eq 'ok' -and $_.base -and
+            ($_.pathPrefix -eq 'https://github.com' -or $_.pathPrefix -eq 'github.com')
+        } |
+        Sort-Object -Property @{ Expression = { if ($null -ne $_.speed) { $_.speed } else { -1 } }; Descending = $true },
+                              @{ Expression = { if ($null -ne $_.latency) { $_.latency } else { 999999 } }; Descending = $false } |
+        Select-Object -First $TopCandidates
+)
+if ($candidates.Count -eq 0) {
+    throw 'No usable mirror candidates returned by hiwiki.'
+}
+
+$sampleUrl = Get-SampleUrl
+Write-Host "Testing $($candidates.Count) mirrors against $sampleUrl ..."
+
+$results = @()
+foreach ($mirror in $candidates) {
+    $result = Test-WorkingMirror -Mirror $mirror -TestUrl $sampleUrl
+    if ($result) {
+        $results += $result
+        Write-Host ("  {0,-32} {1,6} ms {2,8} Mbps" -f $mirror.key, $result.LatencyMs, $result.Mbps)
+    } else {
+        Write-Host ("  {0,-32} unreachable" -f $mirror.key)
+    }
+}
+if ($results.Count -eq 0) {
+    throw 'None of the mirror candidates could download the sample URL.'
+}
+
+$best = $results | Sort-Object -Property @{ Expression = 'Mbps'; Descending = $true },
+                                        @{ Expression = 'LatencyMs'; Descending = $false } |
+        Select-Object -First 1
+
+Restore-PreviousMirror
+
+$changed = 0
+foreach ($file in Get-ManifestFiles) {
+    $content = Read-TextFile $file.FullName
+    $updated = Rewrite-ManifestUrls -Content $content -Mirror $best.Mirror
+    if ($updated -ne $content) {
+        Write-TextFile -Path $file.FullName -Content $updated
+        $changed++
+    }
+}
+
+New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
+[pscustomobject]@{
+    mirror     = @{
+        key        = $best.Mirror.key
+        base       = Normalize-Base $best.Mirror.base
+        pathPrefix = $best.Mirror.pathPrefix
+    }
+    selectedAt = (Get-Date).ToUniversalTime().ToString('o')
+    probe      = @{
+        url       = $sampleUrl
+        latencyMs = $best.LatencyMs
+        mbps      = $best.Mbps
+    }
+} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $StateFile -Encoding UTF8
+
+Write-Host ("Selected {0} ({1} ms, {2} Mbps), updated {3} manifest(s)." -f $best.Mirror.key, $best.LatencyMs, $best.Mbps, $changed)
+Write-Host 'Run with -Restore before scoop update to get original URLs back.'
