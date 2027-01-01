@@ -28,7 +28,7 @@ scoop bucket add alex14563 https://github.com/alex14563/scoop-bucket
 | `gsudo` | 2.6.1 | source: main |
 | `innounp` | 2.72.0 | source: main |
 | `innounp-unicode` | 2.72.0 | source: spc |
-| `innounp_packer` | 2.1.8 | source: aki |
+| `innounpacker` | 2.1.8 | source: aki |
 | `listary` | 6.3.5.94 | source: spc |
 | `localsend` | 1.19.1 | source: extras |
 | `neteasemusic` | 3.1.46.205697 | source: spc |
