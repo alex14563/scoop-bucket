@@ -1,47 +1,41 @@
-# SPDX-License-Identifier: LicenseRef-MITNC-1.0
-# Copyright (c) 2026 alex14563
-# Licensed under MITNC-1.0 (see LICENSE in the repository root).
-
-<#
+﻿<#
 .SYNOPSIS
-    Update this bucket safely and manage the fastest GitHub mirror selection.
+    安全更新本 bucket，并管理 GitHub 镜像测速选择。
 
 .DESCRIPTION
-    Running the script with no switches performs the full update flow:
-      1. Restore original https://github.com URLs if a mirror is active.
-      2. Run `scoop update`.
-      3. If a mirror was active before the update, re-benchmark mirrors on this
-         machine, pick the fastest reachable one, and rewrite release/archive
-         URLs in the local bucket copy.
+    不带参数运行脚本时执行完整更新流程：
+      1. 如果当前有已启用的镜像，先恢复原始 https://github.com 地址。
+      2. 执行 scoop update。
+      3. 如果更新前启用过镜像，则在本机重新测速，选择最快的可用镜像，
+         并改写本地 bucket 副本中 release/archive 下载地址。
 
-    Use -Select to only benchmark and rewrite the manifests without running
-    `scoop update`. Use -Restore to revert to the original GitHub URLs.
+    使用 -Select 仅测速并改写 manifest，不执行 scoop update。
+    使用 -Restore 还原为原始 GitHub 地址。
 
 .PARAMETER BucketRoot
-    Local bucket repository root. Defaults to the parent of this script folder.
+    本地 bucket 仓库根目录，默认为脚本所在目录的上一级。
 
 .PARAMETER Select
-    Only select the fastest mirror and rewrite local manifests; do not run
-    `scoop update`.
+    只选择最快镜像并改写本地 manifest，不执行 scoop update。
 
 .PARAMETER Restore
-    Revert the manifests from the previously selected mirror back to the
-    original https://github.com URLs and remove the saved state.
+    将 manifest 从上次选择的镜像还原为原始 https://github.com 地址，
+    并删除保存的状态文件。
 
 .PARAMETER Update
-    Kept for backwards compatibility. Updating is now the default behavior.
+    为向后兼容保留；现在更新是默认行为。
 
 .PARAMETER NoReapply
-    Do not re-run mirror selection after `scoop update`.
+    执行 scoop update 后不重新选择镜像。
 
 .PARAMETER TopCandidates
-    Number of mirror candidates (pre-sorted by the hiwiki listing) to probe.
+    参与测速的候选镜像数量（按 hiwiki 列表预排序后取前 N 个）。
 
 .PARAMETER TimeoutSec
-    Per-mirror probe timeout in seconds.
+    单个镜像的测速超时秒数。
 
 .PARAMETER MaxProbeBytes
-    Bytes downloaded from each mirror while benchmarking.
+    每个镜像测速时下载的字节数。
 #>
 [CmdletBinding()]
 param(
@@ -54,6 +48,11 @@ param(
     [int]$TimeoutSec = 5,
     [int]$MaxProbeBytes = 262144
 )
+
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Copyright (c) 2026 alex14563
+# Licensed under MITNC-1.0 (see LICENSE in the repository root).
+# 依据 MITNC-1.0 授权（见仓库根目录 LICENSE）。
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -88,7 +87,7 @@ function Get-ProxiedUrl([string]$OriginalUrl, $Mirror) {
     if ($OriginalUrl -notmatch '^https://github\.com/') { return $OriginalUrl }
     $base = Normalize-Base $Mirror.base
     if (-not $base) { return $OriginalUrl }
-    $rest = $OriginalUrl.Substring('https://'.Length) # github.com/...
+    $rest = $OriginalUrl.Substring('https://'.Length) # 去掉 https://，得到 github.com/...
     switch ($Mirror.pathPrefix) {
         'https://github.com' { return "$base$OriginalUrl" }
         'github.com' { return "$base$rest" }
