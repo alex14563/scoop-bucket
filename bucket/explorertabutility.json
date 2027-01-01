@@ -3,7 +3,7 @@
     "description": "Supercharge Windows 11's File Explorer: auto-convert windows to tabs, duplicate tabs, reopen closed ones, and more",
     "homepage": "https://github.com/w4po/ExplorerTabUtility",
     "license": "MIT",
-    "notes": "Settings are stored in %APPDATA%\\ExplorerTabUtility\\settings.json; back it up before upgrading.",
+    "notes": "Requires .NET Framework 4.8.1 runtime. Settings are stored in %APPDATA%\\ExplorerTabUtility\\settings.json; back it up before upgrading.",
     "extract_dir": "ExplorerTabUtility",
     "architecture": {
         "64bit": {
