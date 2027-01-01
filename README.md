@@ -51,3 +51,7 @@ scoop install alex14563/explorertabutility
 ```
 
 Settings: `%APPDATA%\ExplorerTabUtility\settings.json`.
+
+## License
+
+The repo-owned files (`scripts/select-mirror.ps1`, `scripts/update-bucket.ps1` and this README) are licensed under [MITNC-1.0](LICENSE) (MIT + NO CLAUDE License). Manifests under `bucket/` and helper scripts under `scripts/7-zip/`, `scripts/git/`, `scripts/notepadplusplus/` and `scripts/DoradoUtils.psm1` are synchronized from their upstream buckets and remain under their original licenses.

@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Copyright (c) 2026 alex14563
+# Licensed under MITNC-1.0 (see LICENSE in the repository root).
+
 <#
 .SYNOPSIS
     Select the fastest GitHub mirror from git.hiwiki.org and rewrite GitHub
